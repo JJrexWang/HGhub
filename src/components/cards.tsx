@@ -13,9 +13,11 @@ export function WaterfallCard({ v, onOpen }: { v: VideoCard; onOpen: () => void 
       style={{ paddingTop: `${ratio * 100}%` }}>
       <Img src={v.cover} />
       <div className="absolute inset-x-0 bottom-0 h-3/5 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold brand-grad elev-1">
-        {v.is_finished ? "已完结" : `更新至${v.episode_count}集`}
-      </span>
+      {(v.is_finished || (v.episode_count ?? 0) > 0) && (
+        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold brand-grad elev-1">
+          {v.is_finished ? "已完结" : `更新至${v.episode_count}集`}
+        </span>
+      )}
       <span className="absolute top-1.5 right-1.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/45 backdrop-blur-sm text-[9px] font-semibold text-white/90">
         <IPlayF size={9} />{fmt(v.hot)}
       </span>
@@ -31,16 +33,16 @@ export function WaterfallCard({ v, onOpen }: { v: VideoCard; onOpen: () => void 
 }
 
 /* ——— 近无缝瀑布流 ——— */
-export function Masonry({ videos, onOpen, wide = false, gap = "gap-1" }: {
+export function Masonry({ videos, onOpen, gap = "gap-1" }: {
   videos: VideoCard[]; onOpen: (v: VideoCard) => void; wide?: boolean; gap?: string;
 }) {
-  const mb = gap === "gap-1" ? "mb-1" : "mb-1.5";
+  // 自适应宫格（.12）：窗口变宽只加列、卡片不拉伸——与「我的」/下载页同一口径；
+  // 旧 CSS columns 在超宽窗口下只剩 3–4 列、单卡巨大，已弃用。
+  const g = gap === "gap-1" ? 4 : 6;
   return (
-    <div className={`${wide ? "columns-3 xl:columns-4" : "columns-2"} ${gap} [column-fill:balance]`}>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(148px, 1fr))", gap: g }}>
       {videos.map((v) => (
-        <div key={v.id} className={`break-inside-avoid ${mb}`}>
-          <WaterfallCard v={v} onOpen={() => onOpen(v)} />
-        </div>
+        <WaterfallCard key={v.id} v={v} onOpen={() => onOpen(v)} />
       ))}
     </div>
   );

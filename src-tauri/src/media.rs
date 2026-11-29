@@ -98,6 +98,10 @@ fn image_kind(buf: &[u8]) -> Option<&'static str> {
 
 /// 取封面：命中缓存直接返回，否则下载并按需解密。
 pub async fn load_image(url: &str) -> Result<(String, Arc<Vec<u8>>), String> {
+    // 部分接口（/api/home 的精选推荐/最近上新/专题推荐）给的封面是相对路径（/upload_01/...），
+    // 不补成绝对地址必然拉不到、封面空白（.12 修）；其余接口给的都是绝对地址，原样通过。
+    let resolved = absolutize(&crate::net::base(), url);
+    let url = resolved.as_str();
     if let Some(hit) = IMG_CACHE.lock().unwrap().get(url).cloned() {
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
