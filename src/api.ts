@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  CommentPage, Detail, DlStats, DlTask, Paged, PlayInfo, Post, RankItem, User, VideoCard,
+  CommentPage, Detail, DlStats, DlTask, HomeData, Paged, PlayInfo, Post, RankItem, TopicItem, User, VideoCard,
 } from "./types";
 
 /* ── 运行环境 ───────────────────────────────────────────── */
@@ -61,6 +61,15 @@ export const api = {
     call<Paged<VideoCard>>("api_category", { cate, page, size }),
   siteCategories: () =>
     call<{ items: { id: number; name: string; route: string; sort: number }[] }>("api_site_categories"),
+  home: () => call<HomeData>("api_home"),
+  homeList: (kind: "latest" | "recommends", page = 1) =>
+    call<Paged<VideoCard>>("api_home_list", { kind, page }),
+  original: (page = 1, size = 20) =>
+    call<Paged<VideoCard>>("api_original", { page, size }),
+  topics: (page = 1, size = 20) =>
+    call<Paged<TopicItem>>("api_topics", { page, size }),
+  topic: (slug: string, page = 1, size = 20) =>
+    call<{ topic: TopicItem; videos: Paged<VideoCard>; related?: TopicItem[] }>("api_topic", { slug, page, size }),
   rank: (kind: "hot" | "recommend" | "potential") =>
     call<{ type: string; items: RankItem[] }>("api_rank", { kind }),
   search: (q: string, page = 1, size = 20) =>

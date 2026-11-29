@@ -236,7 +236,7 @@ pub async fn diagnose() -> Value {
 /// （代理软件开关后旧客户端会一直卡在 tunnel error 上）。
 /// 确定性失败不重试：401（登录态失效）与 4xx（除 408/429）重试也不会变好，只会拖慢报错。
 fn retryable(err: &str) -> bool {
-    if err == "401" {
+    if err == "401" || err == "403" {
         return false;
     }
     if let Some(rest) = err.strip_prefix("HTTP ") {
@@ -272,11 +272,16 @@ where
 }
 
 /// 把一次 HTTP 响应（状态 + 文本）解释成接口 JSON：
-/// 401/403 统一成 "401"；带 status 字段的 JSON 原样上交由 unwrap_data 判定；
+/// 401 成 "401"、403 成 "403"（两者分开，理由见函数内注）；带 status 字段的 JSON 原样上交由 unwrap_data 判定；
 /// 业务错误走 HTTP 4xx + {status,msg} 时不会被误判成网络错误。
 fn interpret_response(status: reqwest::StatusCode, text: &str) -> Result<Value, String> {
-    if status.as_u16() == 401 || status.as_u16() == 403 {
+    if status.as_u16() == 401 {
         return Err("401".to_string());
+    }
+    // 403 单独成类：多为站点/线路风控或限流，不等于登录过期，
+    // 不能让上层按 401 把本地会话清掉（v1.2.0-enhanced.11 起区分）。
+    if status.as_u16() == 403 {
+        return Err("403".to_string());
     }
     if text.trim().is_empty() {
         if status.is_success() {

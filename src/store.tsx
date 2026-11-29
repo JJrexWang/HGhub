@@ -24,6 +24,9 @@ export type FeedContext = {
 export type Page =
   | FeedContext
   | { kind: "channel"; key: string; cate: string; name: string }
+  | { kind: "section"; key: string; section: "recommends" | "latest" | "original"; name: string }
+  | { kind: "topics"; key: string }
+  | { kind: "topic"; key: string; slug: string; title: string }
   | { kind: "ranks"; key: string }
   | { kind: "settings"; key: string }
   | { kind: "downloads"; key: string }
@@ -33,6 +36,9 @@ export type Page =
 export type PageInput =
   | { kind: "feed"; videoIds: number[]; index: number; title: string; source?: string; feedKind?: "video" | "post"; startEp?: number; startTime?: number }
   | { kind: "channel"; cate: string; name: string }
+  | { kind: "section"; section: "recommends" | "latest" | "original"; name: string }
+  | { kind: "topics" }
+  | { kind: "topic"; slug: string; title: string }
   | { kind: "ranks" }
   | { kind: "settings" }
   | { kind: "downloads" }
@@ -315,7 +321,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       /* 同步失败不清空既有镜像；从未成功时 favs 回落本地，Profile 里可重试。
          失败原因要留下来给界面看：笼统写「网络不通」会把登录过期这类真因盖住。 */
       setFavsSynced(false);
-      setFavSyncError((e as Error)?.message || "同步失败");
+      setFavSyncError(((e as Error)?.message === "403" ? "站点暂时拒绝请求，请稍后重试" : (e as Error)?.message) || "同步失败");
     } finally {
       syncingFavsRef.current = false;
     }
@@ -352,8 +358,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   /* 启动恢复会话后立刻校验登录态：本地存的 token 可能已过期，boot 只回存量
      用户、不校验就会「假装在线」——所有带登录态的请求都 401，收藏同步最先遭殃，
-     且界面只会误报「网络不通」。/me 成功顺带刷新 counts/interactions；
-     明确 401 才清会话并提示重登，网络错误不动会话（离线可用）。 */
+     且界面只会误报「网络不通」。/me 成功顺带刷新 counts/interactions。
+     宽容策略（.11）：单次启动 401 不立即清会话——站点 token 与出口 IP 绑定，
+     宽带重拨换 IP、线路抖动、临时 403 都会造成偶发 401，一次就删会误杀；
+     改为连续两次启动都明确 401 才判定真过期、清会话并提示重登。
+     校验成功清零计数；网络错误与 403 不动计数、也不动会话（离线可用）。 */
   useEffect(() => {
     api.boot()
       .then(async (r) => {
@@ -361,12 +370,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUser(r.user as User);
         try {
           const me = await api.me();
+          try { localStorage.removeItem("hghub_401_streak"); } catch { /* ignore */ }
           if (me && me.id) setUser(me);
         } catch (e) {
           if ((e as Error)?.message === "401") {
-            try { await api.logout(); } catch { /* 本地会话已清即可 */ }
-            setUser(null);
-            toast("登录已过期，请重新登录", "info");
+            let streak = 0;
+            try { streak = parseInt(localStorage.getItem("hghub_401_streak") || "0", 10) || 0; } catch { /* ignore */ }
+            streak += 1;
+            if (streak >= 2) {
+              try { localStorage.removeItem("hghub_401_streak"); } catch { /* ignore */ }
+              try { await api.logout(); } catch { /* 本地会话已清即可 */ }
+              setUser(null);
+              toast("登录已过期，请重新登录", "info");
+            } else {
+              try { localStorage.setItem("hghub_401_streak", String(streak)); } catch { /* ignore */ }
+            }
           }
         }
       })

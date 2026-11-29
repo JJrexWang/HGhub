@@ -340,6 +340,49 @@ pub async fn api_site_categories(state: State<'_, Api>) -> Result<Value, String>
     state.get("/api/site/categories/video").await
 }
 
+/// 官网首页策展数据：banners / featured（精选推荐）/ latest（最近上新）/ cate_rec / topic_rec（专题推荐）。
+#[tauri::command]
+pub async fn api_home(state: State<'_, Api>) -> Result<Value, String> {
+    state.get("/api/home").await
+}
+
+/// 首页板块的分页列表：kind = latest（最近上新）| recommends（精选推荐）。站点固定每页 20 条，不收 size。
+#[tauri::command]
+pub async fn api_home_list(state: State<'_, Api>, kind: String, page: u32) -> Result<Value, String> {
+    let kind = match kind.as_str() {
+        "recommends" => "recommends",
+        _ => "latest",
+    };
+    state.get(&format!("/api/home/{kind}?page={page}")).await
+}
+
+/// 黄果原创：视频列表按 is_original=1 过滤（与官网 /original/ 专页同源）。
+#[tauri::command]
+pub async fn api_original(state: State<'_, Api>, page: u32, size: u32) -> Result<Value, String> {
+    state
+        .get(&format!("/api/videos?is_original=1&page={page}&size={size}"))
+        .await
+}
+
+/// 专题列表（专题推荐「全部」页）。
+#[tauri::command]
+pub async fn api_topics(state: State<'_, Api>, page: u32, size: u32) -> Result<Value, String> {
+    state.get(&format!("/api/topics?page={page}&size={size}")).await
+}
+
+/// 专题详情：{ topic, videos: { items, pagination }, related }，按 slug 取、videos 分页。
+#[tauri::command]
+pub async fn api_topic(
+    state: State<'_, Api>,
+    slug: String,
+    page: u32,
+    size: u32,
+) -> Result<Value, String> {
+    state
+        .get(&format!("/api/topics/{slug}?page={page}&size={size}"))
+        .await
+}
+
 #[tauri::command]
 pub async fn api_category(
     state: State<'_, Api>,

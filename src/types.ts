@@ -28,6 +28,24 @@ export type FavCard = { id: number; title: string; cover: string };
 export type Pagination = { page: number; pages: number; size: number; total: number };
 export type Paged<T> = { items: T[]; pagination: Pagination };
 
+/** 专题（官网专题推荐）：列表项与详情页头共用 */
+export type TopicItem = {
+  id: number;
+  title: string;
+  slug: string;
+  cover: string;
+  intro?: string;
+  video_count: number;
+};
+
+/** 官网首页策展（/api/home）：精选推荐 / 最近上新 / 专题推荐。
+ *  featured/latest 的条目字段比 VideoCard 少（无 episode_count 等），前端用时补默认值。 */
+export type HomeData = {
+  featured: VideoCard[];
+  latest: VideoCard[];
+  topic_rec: TopicItem[];
+};
+
 export type Episode = { ep_num: number; title: string; duration: number; status: number };
 
 export type Detail = {
