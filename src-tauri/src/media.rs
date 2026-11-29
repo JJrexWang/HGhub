@@ -97,16 +97,40 @@ fn image_kind(buf: &[u8]) -> Option<&'static str> {
 }
 
 /// 取封面：命中缓存直接返回，否则下载并按需解密。
+/// 相对路径封面（/upload_01/...）的文件不在站点主域上（实测主域回 404，.12 补主域的做法无效），
+/// 在官网同款图片 CDN 域名池里：页面 __cloudfrontCompat.imageOrigin 与 CryptoImageRules 的 hosts。
+const PIC_HOSTS: [&str; 4] = [
+    "https://pic.qnlycc.cn",
+    "https://new.qnlycc.cn",
+    "https://image.qnlycc.cn",
+    "https://pic.aluxvl.cn",
+];
+
+async fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(path) = url.strip_prefix('/') {
+        let path = format!("/{path}");
+        let mut last_err = String::new();
+        for host in PIC_HOSTS {
+            match fetch_bytes(&format!("{host}{path}")).await {
+                Ok((_, bytes)) => return Ok(bytes),
+                Err(e) => last_err = e,
+            }
+        }
+        // 兜底再试站点主域（个别相对图可能挂在主域）
+        return fetch_bytes(&absolutize(&crate::net::base(), &path))
+            .await
+            .map(|(_, b)| b)
+            .map_err(|_| last_err);
+    }
+    fetch_bytes(url).await.map(|(_, b)| b)
+}
+
 pub async fn load_image(url: &str) -> Result<(String, Arc<Vec<u8>>), String> {
-    // 部分接口（/api/home 的精选推荐/最近上新/专题推荐）给的封面是相对路径（/upload_01/...），
-    // 不补成绝对地址必然拉不到、封面空白（.12 修）；其余接口给的都是绝对地址，原样通过。
-    let resolved = absolutize(&crate::net::base(), url);
-    let url = resolved.as_str();
     if let Some(hit) = IMG_CACHE.lock().unwrap().get(url).cloned() {
         let kind = image_kind(&hit).unwrap_or("image/jpeg");
         return Ok((kind.to_string(), hit));
     }
-    let (_, bytes) = fetch_bytes(url).await?;
+    let bytes = fetch_image(url).await?;
     let plain = if image_kind(&bytes).is_some() {
         bytes
     } else {
