@@ -3,7 +3,7 @@ import { api, APP_VERSION, fmtBytes, hostOf, logLine, platform, type UpdateInfo 
 import { useStore } from "../store";
 import { Modal, Toggle } from "../components/ui";
 import LinePicker from "../components/LinePicker";
-import { IBack, IBoltF, IBroom, IChevR, IDownload, IHeart, IInfo, ILink, IMoon, IRefresh, ISettings, ISun } from "../icons";
+import { IBack, IBoltF, IBroom, IChevR, IDownload, IHeart, IInfo, ILink, ILogin, IMoon, IRefresh, ISettings, ISun } from "../icons";
 
 /* 独立设置页：线路 / 外观 / 本地数据 / 清理缓存 / 网络诊断 / 关于
    入口：Windows 侧栏「设置」、Android「我的」右上角齿轮 */
@@ -20,6 +20,8 @@ export default function Settings({ onBack, wide }: { onBack: () => void; wide: b
   const [clearOpen, setClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [lineOpen, setLineOpen] = useState(false);
+  const [credName, setCredName] = useState<string | null>(null);
+  useEffect(() => { api.credStatus().then((s) => setCredName(s.saved ? s.username : null)).catch(() => {}); }, []);
   const [lineBase, setLineBase] = useState("");
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
@@ -96,6 +98,22 @@ export default function Settings({ onBack, wide }: { onBack: () => void; wide: b
               </div>
               <IChevR size={15} className="text-mut" />
             </button>
+          </Section>
+
+          <Section title="账号">
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <span className="w-8 h-8 rounded-full bg-s3 flex items-center justify-center text-primary"><ILogin size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[12.5px] text-on">保存的账号密码</div>
+                <div className="text-[10.5px] text-mut truncate">
+                  {credName ? `已保存：${credName} · 登录失效时自动重登（存本机 credentials.json）` : "未保存 · 在登录窗口勾选「保存账号密码」后，掉线会自动重登"}
+                </div>
+              </div>
+              {credName && (
+                <button onClick={() => { api.credClear().then(() => { setCredName(null); toast("已清除保存的账号密码", "ok"); }).catch(() => {}); }}
+                  className="h-8 px-3 rounded-(--r-ctl) bg-s3 text-[12px] font-semibold text-danger pressable">清除</button>
+              )}
+            </div>
           </Section>
 
           <Section title="下载">

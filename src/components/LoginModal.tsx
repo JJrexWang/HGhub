@@ -11,6 +11,7 @@ export default function LoginModal() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [email, setEmail] = useState("");
+  const [savePw, setSavePw] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -22,6 +23,12 @@ export default function LoginModal() {
       const res = mode === "login"
         ? await api.login(username.trim(), password)
         : await api.register(username.trim(), password, email.trim());
+      /* 保存账号密码（本地 credentials.json）：勾选则存、未勾选则清掉旧的；
+         存了之后启动校验判定过期时会自动重登。手动登录成功同时解除
+         「退出后不自动登录」标记（见 store 的手工退出逻辑）。 */
+      try { localStorage.removeItem("hghub_no_autologin"); } catch { /* ignore */ }
+      if (savePw) { api.credSave(username.trim(), password).catch(() => {}); }
+      else { api.credClear().catch(() => {}); }
       setUser(res.user as User);
       setPassword("");
       setLoginOpen(false);
@@ -62,13 +69,17 @@ export default function LoginModal() {
             className="h-10 px-3.5 rounded-(--r-sm) bg-s4 text-[13px] text-on placeholder-mut outline-none focus:ring-2 focus:ring-[var(--p-primary)]" />
         )}
         {err && <div className="text-[11.5px] text-danger">{err}</div>}
+        <button onClick={() => setSavePw((v) => !v)} className="flex items-center gap-2 pressable text-left">
+          <span className={`w-4 h-4 rounded-[5px] flex items-center justify-center text-[10px] ${savePw ? "bg-primary text-on-primary" : "bg-s2 text-transparent border border-[var(--border)]"}`}>✓</span>
+          <span className="text-[12px] text-mut">保存账号密码，掉线后自动重新登录</span>
+        </button>
         <button onClick={submit} disabled={busy}
           className="h-10 rounded-(--r-ctl) bg-primary text-on-primary text-[13px] font-bold pressable disabled:opacity-60">
           {busy ? "处理中…" : mode === "login" ? "登录" : "注册并登录"}
         </button>
       </div>
       <p className="text-[10.5px] text-dim mt-3 leading-relaxed">
-        使用黄果短剧官网账号登录，登录态仅保存在本机。
+        使用黄果短剧官网账号登录。勾选保存后，账号密码只存本机配置文件（credentials.json），登录态失效时自动重登；不勾选则不保存。
       </p>
     </div>
   );

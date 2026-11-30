@@ -54,6 +54,11 @@ export const api = {
   register: (username: string, password: string, email = "") =>
     call<{ user: User }>("api_register", { username, password, email }),
   logout: () => call<{ ok: boolean }>("api_logout"),
+  credStatus: () => call<{ saved: boolean; username: string | null }>("api_cred_status"),
+  credSave: (username: string, password: string) =>
+    call<{ ok: boolean }>("api_cred_save", { username, password }),
+  credClear: () => call<{ ok: boolean }>("api_cred_clear"),
+  autoRelogin: () => call<{ user: User }>("api_auto_relogin"),
   me: () => call<User>("api_me"),
 
   feed: (page = 1, size = 20) => call<Paged<VideoCard>>("api_feed", { page, size }),

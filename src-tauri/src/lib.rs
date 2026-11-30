@@ -34,7 +34,7 @@ pub fn data_root(fallback: Option<std::path::PathBuf>) -> std::path::PathBuf {
 /// 数据目录从系统目录切到主程序旁时，把小配置文件迁过去（保持登录态与线路）。
 /// 下载目录不搬（可能几个 GB），由 DownloadManager 的旧目录回退读取兜住。
 fn migrate_configs(old: &std::path::Path, new: &std::path::Path) {
-    for name in ["session.json", "line.json"] {
+    for name in ["session.json", "line.json", "credentials.json"] {
         let src = old.join(name);
         let dst = new.join(name);
         if src.is_file() && !dst.exists() {
@@ -64,6 +64,7 @@ pub fn run() {
             net::bind_base(&dir);
             let state: tauri::State<Api> = app.state();
             state.session.bind(dir.clone());
+            state.creds.bind(dir.clone());
             // 下载索引（downloads/downloads.json）在启动时恢复
             let dl: tauri::State<DownloadManager> = app.state();
             dl.bind(app.handle().clone(), dir, legacy);
@@ -110,6 +111,10 @@ pub fn run() {
             api::check_update,
             api::open_url,
             api::api_login,
+            api::api_cred_status,
+            api::api_cred_save,
+            api::api_cred_clear,
+            api::api_auto_relogin,
             api::api_register,
             api::api_logout,
             api::api_me,

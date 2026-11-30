@@ -362,11 +362,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
      宽容策略（.11）：单次启动 401 不立即清会话——站点 token 与出口 IP 绑定，
      宽带重拨换 IP、线路抖动、临时 403 都会造成偶发 401，一次就删会误杀；
      改为连续两次启动都明确 401 才判定真过期、清会话并提示重登。
-     校验成功清零计数；网络错误与 403 不动计数、也不动会话（离线可用）。 */
+     校验成功清零计数；网络错误与 403 不动计数、也不动会话（离线可用）。
+     自动重登（.14）：用户勾选保存账号密码后，判定真过期时先用保存的凭据
+     自动重登一次，成功就无感恢复、不打扰；重登失败才退登录并提示。
+     启动时本地无会话但存有凭据时同样自动登录。手动退出登录会留下
+     hghub_no_autologin 标记，自动登录跳过——退出必须退得掉。 */
   useEffect(() => {
+    const tryAutoRelogin = async (): Promise<boolean> => {
+      try { if (localStorage.getItem("hghub_no_autologin")) return false; } catch { /* ignore */ }
+      try {
+        const r = await api.autoRelogin();
+        if (r?.user && (r.user as User).id) {
+          setUser(r.user as User);
+          toast("登录已过期，已自动重新登录", "ok");
+          return true;
+        }
+      } catch { /* 未保存凭据或重登失败 */ }
+      return false;
+    };
     api.boot()
       .then(async (r) => {
-        if (!r.user || !(r.user as User).id) return;
+        if (!r.user || !(r.user as User).id) {
+          await tryAutoRelogin();
+          return;
+        }
         setUser(r.user as User);
         try {
           const me = await api.me();
@@ -379,9 +398,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             streak += 1;
             if (streak >= 2) {
               try { localStorage.removeItem("hghub_401_streak"); } catch { /* ignore */ }
-              try { await api.logout(); } catch { /* 本地会话已清即可 */ }
-              setUser(null);
-              toast("登录已过期，请重新登录", "info");
+              if (!(await tryAutoRelogin())) {
+                try { await api.logout(); } catch { /* 本地会话已清即可 */ }
+                setUser(null);
+                toast("登录已过期，请重新登录", "info");
+              }
             } else {
               try { localStorage.setItem("hghub_401_streak", String(streak)); } catch { /* ignore */ }
             }
@@ -573,6 +594,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const clearSearchHist = useCallback(() => setP((s) => ({ ...s, searchHist: [] })), []);
 
   const logout = useCallback(async () => {
+    /* 手动退出：留标记，启动自动登录跳过（保存的凭据不清，下次手动登录仍可用） */
+    try { localStorage.setItem("hghub_no_autologin", "1"); } catch { /* ignore */ }
     try { await api.logout(); } catch { /* ignore */ }
     setUser(null);
     toast("已退出登录", "info");

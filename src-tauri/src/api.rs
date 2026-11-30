@@ -1,19 +1,21 @@
 //! 业务命令：登录 / 列表 / 详情 / 播放 / 互动。
 
 use crate::net::{base, edge, user_edge};
-use crate::session::SessionStore;
+use crate::session::{CredStore, SessionStore};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::State;
 
 pub struct Api {
     pub session: SessionStore,
+    pub creds: CredStore,
 }
 
 impl Api {
     pub fn new() -> Self {
         Self {
             session: SessionStore::new(),
+            creds: CredStore::new(),
         }
     }
 
@@ -259,12 +261,8 @@ pub async fn app_boot(state: State<'_, Api>) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
-pub async fn api_login(
-    state: State<'_, Api>,
-    username: String,
-    password: String,
-) -> Result<Value, String> {
+/// 账号密码登录的共用实现：手动登录与「掉线自动重登」走同一条路。
+async fn do_password_login(api: &Api, username: String, password: String) -> Result<Value, String> {
     let data = user_edge(
         "POST",
         "/api/account/loginByPassword",
@@ -278,8 +276,52 @@ pub async fn api_login(
         .ok_or_else(|| "登录返回缺少 token".to_string())?
         .to_string();
     let user = data.get("user").cloned().unwrap_or(Value::Null);
-    state.session.set(token, user.clone());
+    api.session.set(token, user.clone());
     Ok(json!({ "user": user }))
+}
+
+#[tauri::command]
+pub async fn api_login(
+    state: State<'_, Api>,
+    username: String,
+    password: String,
+) -> Result<Value, String> {
+    do_password_login(&state, username, password).await
+}
+
+/// 保存的账号密码状态：只回账号名与是否已保存，密码永不回传前端。
+#[tauri::command]
+pub async fn api_cred_status(state: State<'_, Api>) -> Result<Value, String> {
+    Ok(json!({
+        "saved": state.creds.username().is_some(),
+        "username": state.creds.username(),
+    }))
+}
+
+#[tauri::command]
+pub async fn api_cred_save(
+    state: State<'_, Api>,
+    username: String,
+    password: String,
+) -> Result<Value, String> {
+    state.creds.save(username, password);
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn api_cred_clear(state: State<'_, Api>) -> Result<Value, String> {
+    state.creds.clear();
+    Ok(json!({ "ok": true }))
+}
+
+/// 用保存的账号密码自动重新登录（token 被站点作废、会话被判定过期时由前端调用）。
+#[tauri::command]
+pub async fn api_auto_relogin(state: State<'_, Api>) -> Result<Value, String> {
+    let cred = state
+        .creds
+        .load()
+        .ok_or_else(|| "未保存账号密码".to_string())?;
+    do_password_login(&state, cred.username, cred.password).await
 }
 
 #[tauri::command]
