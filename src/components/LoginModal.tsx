@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, platform } from "../api";
 import type { User } from "../types";
 import { useStore } from "../store";
@@ -14,6 +14,40 @@ export default function LoginModal() {
   const [savePw, setSavePw] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  /* 已保存账号（credentials.json）：打开登录框时查一次，有保存就给一键登录入口，
+     密码只在 Rust 侧用（api_auto_relogin），不回传前端。 */
+  const [savedName, setSavedName] = useState<string | null>(null);
+  const [quickBusy, setQuickBusy] = useState(false);
+
+  useEffect(() => {
+    if (!loginOpen) return;
+    api.credStatus()
+      .then((s) => {
+        if (s.saved && s.username) {
+          setSavedName(s.username);
+          setUsername((u) => u || (s.username as string));
+        } else setSavedName(null);
+      })
+      .catch(() => setSavedName(null));
+  }, [loginOpen]);
+
+  /* 用保存的账号密码一键登录：这是用户主动点的登录，清掉「退出后不自动
+     登录」标记（与手动提交一致），之后掉线自动重登恢复工作。 */
+  const quickLogin = async () => {
+    setQuickBusy(true);
+    setErr("");
+    try {
+      const res = await api.autoRelogin();
+      try { localStorage.removeItem("hghub_no_autologin"); } catch { /* ignore */ }
+      setUser(res.user as User);
+      setLoginOpen(false);
+      toast(`欢迎回来，${(res.user as User)?.nickname || savedName || ""}`, "ok");
+    } catch (e) {
+      setErr(`保存的账号密码登录失败：${(e as Error).message || "未知错误"}，请手动输入`);
+    } finally {
+      setQuickBusy(false);
+    }
+  };
 
   const submit = async () => {
     if (!username.trim() || !password) { setErr("请输入账号与密码"); return; }
@@ -57,6 +91,17 @@ export default function LoginModal() {
             className={`flex-1 h-8 rounded-(--r-ctl) text-[12px] font-semibold pressable ${mode === k ? "bg-primary text-on-primary" : "text-mut"}`}>{l}</button>
         ))}
       </div>
+
+      {mode === "login" && savedName && (
+        <div className="mb-3 rounded-(--r-sm) bg-s4 p-3">
+          <div className="text-[12px] text-mut mb-2">已保存账号 <span className="text-on font-semibold">{savedName}</span>，可直接登录：</div>
+          <button onClick={quickLogin} disabled={quickBusy || busy}
+            className="w-full h-9 rounded-(--r-ctl) bg-primary text-on-primary text-[12.5px] font-bold pressable disabled:opacity-60">
+            {quickBusy ? "登录中…" : "用保存的账号一键登录"}
+          </button>
+          <div className="text-[10.5px] text-dim mt-2">或在下方手动输入账号密码。</div>
+        </div>
+      )}
 
       <div className="flex flex-col gap-2.5">
         <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="账号"
