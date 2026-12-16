@@ -98,12 +98,13 @@ fn image_kind(buf: &[u8]) -> Option<&'static str> {
 
 /// 取封面：命中缓存直接返回，否则下载并按需解密。
 /// 相对路径封面（/upload_01/...）的文件不在站点主域上（实测主域回 404，.12 补主域的做法无效），
-/// 在官网同款图片 CDN 域名池里：页面 __cloudfrontCompat.imageOrigin 与 CryptoImageRules 的 hosts。
-const PIC_HOSTS: [&str; 4] = [
+/// 在官网同款图片 CDN 上。2026-12-17 实测：站点图片 CDN 已迁到 pic.hfdqcn.cn（绝对地址封面
+/// 均出自此域，相对路径拼此域无 auth_key 也可取）；旧池 pic/new/image.qnlycc.cn 全部超时、
+/// pic.aluxvl.cn 已 NXDOMAIN。池首放现行 CDN，qnlycc 保留一位作轮换回退（死域名不再放，
+/// 免得每个封面先吃一轮超时）。
+const PIC_HOSTS: [&str; 2] = [
+    "https://pic.hfdqcn.cn",
     "https://pic.qnlycc.cn",
-    "https://new.qnlycc.cn",
-    "https://image.qnlycc.cn",
-    "https://pic.aluxvl.cn",
 ];
 
 async fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
