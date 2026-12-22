@@ -51,6 +51,9 @@ pub struct DlTask {
     /// 封面原图地址（快照）；本地解密封面在作品目录 cover.jpg
     #[serde(default)]
     pub cover: String,
+    /// 作品目录名（入队时定死并落盘；同名不同作品时带 [video_id] 后缀区分，空 = 旧索引按标题推导）
+    #[serde(default)]
+    pub dir_name: String,
     pub status: String,
     /// 成品文件名（含扩展名），完成后才有
     #[serde(default)]
@@ -166,6 +169,99 @@ pub fn work_dir_name(title: &str, video_id: i64) -> String {
     }
 }
 
+/// 任务实际用的目录名：入队时定死的优先，旧索引（空）按标题推导（与历史行为一致）。
+pub fn task_dir_name(t: &DlTask) -> String {
+    if t.dir_name.is_empty() {
+        work_dir_name(&t.title, t.video_id)
+    } else {
+        t.dir_name.clone()
+    }
+}
+
+/// 给新作品定目录名：标题已被别的作品（不同 video_id）占用时加 [video_id] 后缀区分，
+/// 避免同名剧集下载进同一目录互相混杂；无冲突保持纯标题（存量目录不受影响）。
+pub fn resolve_dir_name(tasks: &[DlTask], title: &str, video_id: i64) -> String {
+    let base = work_dir_name(title, video_id);
+    let taken = tasks
+        .iter()
+        .any(|t| t.video_id != video_id && task_dir_name(t) == base);
+    if taken {
+        format!("{base} [{video_id}]")
+    } else {
+        base
+    }
+}
+
+/// 存量修复：同名不同作品此前共用一个目录（文件已混在一起）。
+/// 启动时检测：同一目录被多个 video_id 占用时，最早入队的作品保留原目录，
+/// 其余作品改到「标题 [video_id]」目录并把各自成品/.part 搬过去、更新 rel_path。
+/// 只搬目标不存在的文件，搬不动就留原地（rel_path 不改，仍可播可删），不覆盖不删除。
+fn migrate_same_name_dirs(root: &std::path::Path, tasks: &mut [DlTask]) {
+    use std::collections::HashMap;
+    // 目录 -> 该目录下最早任务的 (created_at, video_id)
+    let mut keeper: HashMap<String, (u64, i64)> = HashMap::new();
+    for t in tasks.iter() {
+        let dir = task_dir_name(t);
+        let e = keeper.entry(dir).or_insert((t.created_at, t.video_id));
+        if t.created_at < e.0 {
+            *e = (t.created_at, t.video_id);
+        }
+    }
+    let conflict_dirs: Vec<String> = keeper
+        .iter()
+        .filter(|(dir, (_, keep_id))| {
+            tasks.iter().any(|t| t.video_id != *keep_id && task_dir_name(t) == **dir)
+        })
+        .map(|(dir, _)| dir.clone())
+        .collect();
+    // 保留方任务指向的成品路径集合（搬文件时避开，见下）
+    let keeper_files: std::collections::HashSet<String> = tasks
+        .iter()
+        .filter(|t| keeper.get(&task_dir_name(t)).map(|(_, k)| *k) == Some(t.video_id))
+        .filter_map(|t| t.rel_path.clone())
+        .collect();
+    for dir in conflict_dirs {
+        let keep_id = keeper[&dir].1;
+        for t in tasks.iter_mut() {
+            if t.video_id == keep_id || task_dir_name(t) != dir {
+                continue;
+            }
+            let new_dir = format!("{} [{}]", work_dir_name(&t.title, t.video_id), t.video_id);
+            t.dir_name = new_dir.clone();
+            // 搬成品（保留方也有任务指向同一文件时不搬——那份文件已被后下载的覆盖，抢走只会让保留方也丢）
+            let shared_file = t
+                .rel_path
+                .as_ref()
+                .map(|rel| keeper_files.contains(rel))
+                .unwrap_or(false);
+            if !shared_file {
+            if let Some(rel) = t.rel_path.clone() {
+                if let Some(file) = rel.strip_prefix(&format!("{dir}/")) {
+                    let from = root.join(&rel);
+                    let to = root.join(&new_dir).join(file);
+                    if from.is_file() && !to.exists() {
+                        let _ = std::fs::create_dir_all(root.join(&new_dir));
+                        if std::fs::rename(&from, &to).is_ok() {
+                            t.rel_path = Some(format!("{new_dir}/{file}"));
+                        }
+                    } else if to.is_file() {
+                        t.rel_path = Some(format!("{new_dir}/{file}"));
+                    }
+                }
+            }
+            }
+            // 搬未下完的 .part（续传不丢）
+            let stem = file_stem(&t.title, t.ep, t.total_episodes, &t.ep_title);
+            let from = root.join(&dir).join(format!("{stem}.part"));
+            let to = root.join(&new_dir).join(format!("{stem}.part"));
+            if from.is_dir() && !to.exists() {
+                let _ = std::fs::create_dir_all(root.join(&new_dir));
+                let _ = std::fs::rename(&from, &to);
+            }
+        }
+    }
+}
+
 /* ───────────────────────── 管理器 ───────────────────────── */
 
 const STOP_RUN: u8 = 0;
@@ -227,6 +323,7 @@ impl DownloadManager {
                 loaded = v;
             }
         }
+        migrate_same_name_dirs(&root, &mut loaded);
         *self.tasks.lock().unwrap() = loaded;
         // 换封装偏好（与索引同目录的 prefs.json）
         let pref_on = std::fs::read_to_string(root.join("prefs.json"))
@@ -351,11 +448,22 @@ impl DownloadManager {
     }
 
     /// 入队（已存在同任务：done 直接返回；failed/paused/canceled 重置为 queued 续传）。
-    fn enqueue(&self, task: DlTask) -> DlTask {
+    fn enqueue(&self, mut task: DlTask) -> DlTask {
         let id = task.id.clone();
         {
             let mut tasks = self.tasks.lock().unwrap();
+            // 同名不同作品区分目录：入队时定死并落盘，之后删改都不漂移
+            if task.dir_name.is_empty() {
+                if let Some(same) = tasks.iter().find(|t| t.video_id == task.video_id && !t.dir_name.is_empty()) {
+                    task.dir_name = same.dir_name.clone();
+                } else {
+                    task.dir_name = resolve_dir_name(&tasks, &task.title, task.video_id);
+                }
+            }
             if let Some(exist) = tasks.iter_mut().find(|t| t.id == id) {
+                if exist.dir_name.is_empty() {
+                    exist.dir_name = task.dir_name.clone();
+                }
                 if exist.status != ST_DONE {
                     exist.status = ST_QUEUED.to_string();
                     exist.error = None;
@@ -741,7 +849,7 @@ async fn run_task(app: &AppHandle, mgr: &DownloadManager, id: &str) {
         }
     }
 
-    let dir_name = work_dir_name(&task.title, task.video_id);
+    let dir_name = task_dir_name(&task);
     let work_dir = root.join(&dir_name);
     if std::fs::create_dir_all(&work_dir).is_err() {
         fail(mgr, "无法创建下载目录".to_string());
@@ -1101,6 +1209,7 @@ async fn build_task(app: &AppHandle, video_id: i64, ep: u32) -> Result<DlTask, S
         total_episodes: total,
         duration: dur,
         cover,
+        dir_name: String::new(),
         status: ST_QUEUED.to_string(),
         file_name: None,
         rel_path: None,
@@ -1175,6 +1284,7 @@ pub async fn dl_enqueue_series(
             total_episodes: total,
             duration: 0,
             cover: cover.clone(),
+            dir_name: String::new(),
             status: ST_QUEUED.to_string(),
             file_name: None,
             rel_path: None,
@@ -1231,7 +1341,7 @@ pub async fn dl_cancel(dl: State<'_, DownloadManager>, id: String) -> Result<(),
             {
                 let stem = file_stem(&t.title, t.ep, t.total_episodes, &t.ep_title);
                 for root in dl.all_roots() {
-                    let part = root.join(work_dir_name(&t.title, t.video_id)).join(format!("{stem}.part"));
+                    let part = root.join(task_dir_name(&t)).join(format!("{stem}.part"));
                     let _ = std::fs::remove_dir_all(part);
                 }
             }
@@ -1253,7 +1363,7 @@ fn remove_task_files(dl: &DownloadManager, t: &DlTask) {
             let _ = std::fs::remove_file(root.join(rel));
         }
         let stem = file_stem(&t.title, t.ep, t.total_episodes, &t.ep_title);
-        let work = root.join(work_dir_name(&t.title, t.video_id));
+        let work = root.join(task_dir_name(t));
         let _ = std::fs::remove_dir_all(work.join(format!("{stem}.part")));
         // 目录空了（只剩 cover 也算空）就一并清掉作品目录
         if let Ok(mut rd) = std::fs::read_dir(&work) {
@@ -1508,6 +1618,47 @@ mod tests {
         assert_eq!(file_stem("剧名", 3, 10, "第03集"), "剧名 - 第03集");
         assert_eq!(sanitize_name("  a\u{0007}b  ", 80), "a b");
         assert_eq!(work_dir_name("a/b", 5), "a b");
+    }
+
+    fn mk_task(video_id: i64, title: &str, dir_name: &str, created_at: u64) -> DlTask {
+        DlTask {
+            id: task_id(video_id, 1), video_id, ep: 1, title: title.to_string(),
+            ep_title: String::new(), total_episodes: 0, duration: 0, cover: String::new(),
+            dir_name: dir_name.to_string(), status: ST_DONE.to_string(), file_name: None,
+            rel_path: None, format: None, size: 0, segs_done: 0, segs_total: 0,
+            bytes_done: 0, error: None, created_at, finished_at: 0,
+        }
+    }
+
+    #[test]
+    fn same_name_dir_resolution() {
+        let tasks = vec![mk_task(100, "同名剧", "", 1)];
+        // 无冲突 / 同一作品：纯标题
+        assert_eq!(resolve_dir_name(&tasks, "另一部", 200), "另一部");
+        assert_eq!(resolve_dir_name(&tasks, "同名剧", 100), "同名剧");
+        // 同名不同作品：加 [id] 后缀
+        assert_eq!(resolve_dir_name(&tasks, "同名剧", 200), "同名剧 [200]");
+    }
+
+    #[test]
+    fn same_name_migration_moves_later_work() {
+        let root = std::env::temp_dir().join(format!("hghub-mig-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("同名剧")).unwrap();
+        std::fs::write(root.join("同名剧/同名剧 - 第01集 官方.mp4"), b"a").unwrap();
+        std::fs::write(root.join("同名剧/同名剧 - 第01集.mp4"), b"b").unwrap();
+        let mut t1 = mk_task(100, "同名剧", "", 1);
+        t1.rel_path = Some("同名剧/同名剧 - 第01集 官方.mp4".to_string());
+        let mut t2 = mk_task(200, "同名剧", "", 2);
+        t2.rel_path = Some("同名剧/同名剧 - 第01集.mp4".to_string());
+        let mut tasks = vec![t1, t2];
+        migrate_same_name_dirs(&root, &mut tasks);
+        assert_eq!(tasks[0].dir_name, "");
+        assert_eq!(tasks[1].dir_name, "同名剧 [200]");
+        assert_eq!(tasks[1].rel_path.as_deref(), Some("同名剧 [200]/同名剧 - 第01集.mp4"));
+        assert!(root.join("同名剧 [200]/同名剧 - 第01集.mp4").is_file());
+        assert!(root.join("同名剧/同名剧 - 第01集 官方.mp4").is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /* 测试用加密端：AES-128-CBC + PKCS#7（与 decrypt_segment 对称） */

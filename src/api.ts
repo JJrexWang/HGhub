@@ -67,8 +67,23 @@ export const api = {
   siteCategories: () =>
     call<{ items: { id: number; name: string; route: string; sort: number }[] }>("api_site_categories"),
   home: () => call<HomeData>("api_home"),
-  homeList: (kind: "latest" | "recommends", page = 1) =>
-    call<Paged<VideoCard>>("api_home_list", { kind, page }),
+  // /api/home/latest|recommends 返回 {items,total,page,size}，没有 pagination.pages；
+  // 不归一化的话前端算出总页数=当前页，永远只加载第一页 20 部
+  homeList: async (kind: "latest" | "recommends", page = 1): Promise<Paged<VideoCard>> => {
+    const res = await call<{
+      items: VideoCard[]; total?: number; page?: number; size?: number;
+      pagination?: Paged<VideoCard>["pagination"];
+    }>("api_home_list", { kind, page });
+    const size = res.size || res.pagination?.size || 20;
+    const total = res.total ?? res.pagination?.total ?? (res.items?.length || 0);
+    return {
+      items: res.items || [],
+      pagination: {
+        page, size, total,
+        pages: res.pagination?.pages ?? Math.max(1, Math.ceil(total / size)),
+      },
+    };
+  },
   original: (page = 1, size = 20) =>
     call<Paged<VideoCard>>("api_original", { page, size }),
   topics: (page = 1, size = 20) =>
