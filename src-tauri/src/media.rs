@@ -97,33 +97,100 @@ fn image_kind(buf: &[u8]) -> Option<&'static str> {
 }
 
 /// 取封面：命中缓存直接返回，否则下载并按需解密。
-/// 相对路径封面（/upload_01/...）的文件不在站点主域上（实测主域回 404，.12 补主域的做法无效），
-/// 在官网同款图片 CDN 上。2026-12-17 实测：站点图片 CDN 已迁到 pic.hfdqcn.cn（绝对地址封面
-/// 均出自此域，相对路径拼此域无 auth_key 也可取）；旧池 pic/new/image.qnlycc.cn 全部超时、
-/// pic.aluxvl.cn 已 NXDOMAIN。池首放现行 CDN，qnlycc 保留一位作轮换回退（死域名不再放，
-/// 免得每个封面先吃一轮超时）。
+/// 相对路径封面（/upload_01/...）的文件不在站点主域上（实测主域回 404），在官网图片 CDN 上。
+/// 该 CDN 域名会轮换且旧域名直接消失：2026-11-29 pic.qnlycc.cn → 2026-12-17 pic.hfdqcn.cn
+/// → 2026-12-27 pic.bnghgs.cn（hfdqcn 已 NXDOMAIN）。写死域名每轮换一次封面就全灭，
+/// 故改为运行时从官网首页配置 imageOrigin 动态发现（缓存 1 小时），写死池只作发现失败时的兜底。
 const PIC_HOSTS: [&str; 2] = [
+    "https://pic.bnghgs.cn",
     "https://pic.hfdqcn.cn",
-    "https://pic.qnlycc.cn",
 ];
+
+static IMAGE_ORIGIN: Lazy<Mutex<Option<(String, std::time::Instant)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// 从官网首页 HTML 里抠 imageOrigin 配置（形如 "imageOrigin":"https://pic.xxx.cn"）。
+fn parse_image_origin(html: &str) -> Option<String> {
+    let key = "\"imageOrigin\":\"";
+    let start = html.find(key)? + key.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let origin = &rest[..end];
+    if origin.starts_with("https://") && origin.len() > 8 && !origin.contains('/') {
+        // 形如 https://pic.xxx.cn（无路径）
+        Some(origin.to_string())
+    } else if origin.starts_with("https://") {
+        Some(origin.trim_end_matches('/').to_string())
+    } else {
+        None
+    }
+}
+
+/// 当前图片 CDN 基址：优先用 1 小时内发现过的值，过期/未发现则拉官网首页配置刷新；
+/// 刷新失败回落到上次的值（没有则 None，调用方走写死池）。
+async fn image_origin() -> Option<String> {
+    {
+        let guard = IMAGE_ORIGIN.lock().unwrap();
+        if let Some((origin, at)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(3600) {
+                return Some(origin.clone());
+            }
+        }
+    }
+    let fetched = fetch_bytes(&crate::net::base()).await.ok().and_then(|(_, bytes)| {
+        parse_image_origin(&String::from_utf8_lossy(&bytes))
+    });
+    let mut guard = IMAGE_ORIGIN.lock().unwrap();
+    if let Some(origin) = fetched {
+        *guard = Some((origin.clone(), std::time::Instant::now()));
+        Some(origin)
+    } else {
+        guard.as_ref().map(|(origin, _)| origin.clone())
+    }
+}
+
+/// 按相对路径在图片 CDN 上取图：动态发现的现行域名优先，写死池兜底，最后试站点主域。
+async fn fetch_pic_path(path: &str) -> Result<Vec<u8>, String> {
+    let mut hosts: Vec<String> = Vec::new();
+    if let Some(origin) = image_origin().await {
+        hosts.push(origin);
+    }
+    for host in PIC_HOSTS {
+        if !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_string());
+        }
+    }
+    let mut last_err = String::new();
+    for host in &hosts {
+        match fetch_bytes(&format!("{host}{path}")).await {
+            Ok((_, bytes)) => return Ok(bytes),
+            Err(e) => last_err = e,
+        }
+    }
+    fetch_bytes(&absolutize(&crate::net::base(), path))
+        .await
+        .map(|(_, b)| b)
+        .map_err(|_| last_err)
+}
 
 async fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
     if let Some(path) = url.strip_prefix('/') {
-        let path = format!("/{path}");
-        let mut last_err = String::new();
-        for host in PIC_HOSTS {
-            match fetch_bytes(&format!("{host}{path}")).await {
-                Ok((_, bytes)) => return Ok(bytes),
-                Err(e) => last_err = e,
-            }
-        }
-        // 兜底再试站点主域（个别相对图可能挂在主域）
-        return fetch_bytes(&absolutize(&crate::net::base(), &path))
-            .await
-            .map(|(_, b)| b)
-            .map_err(|_| last_err);
+        return fetch_pic_path(&format!("/{path}")).await;
     }
-    fetch_bytes(url).await.map(|(_, b)| b)
+    match fetch_bytes(url).await {
+        Ok((_, bytes)) => Ok(bytes),
+        Err(e) => {
+            // 绝对地址封面若挂在已轮换掉的旧图片 CDN 上（host 形如 pic.*.cn、路径 /upload_...），
+            // 剥出路径改走现行 CDN 重取（存量收藏/下载快照里的旧域名封面靠这条恢复）
+            if let Some(pos) = url.find("/upload_") {
+                let host_part = &url[..pos];
+                if host_part.contains("://pic.") {
+                    return fetch_pic_path(&url[pos..]).await;
+                }
+            }
+            Err(e)
+        }
+    }
 }
 
 pub async fn load_image(url: &str) -> Result<(String, Arc<Vec<u8>>), String> {
@@ -332,6 +399,14 @@ mod tests {
         println!("--- head ---\n{}", &body[..body.len().min(600)]);
         assert!(body.contains("#EXTM3U"), "not a playlist: {body}");
         assert!(body.contains("hg.localhost/seg?u="), "segments not rewritten");
+    }
+
+    #[test]
+    fn parse_image_origin_works() {
+        let html = r#"{"imageOrigin":"https://pic.bnghgs.cn","sessionMaxAgeSeconds":2592000}"#;
+        assert_eq!(parse_image_origin(html).as_deref(), Some("https://pic.bnghgs.cn"));
+        assert_eq!(parse_image_origin("<html>no config</html>"), None);
+        assert_eq!(parse_image_origin(r#"{"imageOrigin":""}"#), None);
     }
 
     #[tokio::test]
