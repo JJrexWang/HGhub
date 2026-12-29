@@ -402,7 +402,7 @@ pub async fn api_home_list(state: State<'_, Api>, kind: String, page: u32) -> Re
 #[tauri::command]
 pub async fn api_original(state: State<'_, Api>, page: u32, size: u32) -> Result<Value, String> {
     state
-        .get(&format!("/api/videos?is_original=1&page={page}&size={size}"))
+        .get(&format!("/api/videos?is_original=1&sort=new&page={page}&size={size}"))
         .await
 }
 

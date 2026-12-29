@@ -130,6 +130,11 @@ export default function Category({ wide }: { wide: boolean }) {
         const h = await api.home();
         feat = h?.featured || []; lat = h?.latest || []; tps = h?.topic_rec || [];
       } catch { /* 板块拉不到就不展示 */ }
+      // 最近上新总览行与详情页/网页同源：/api/home 的 latest 是滞后快照，改取 /api/home/latest
+      try {
+        const l = (await api.homeList("latest", 1))?.items || [];
+        if (l.length) lat = l;
+      } catch { /* 失败保留 home 快照兜底 */ }
       let hot: VideoCard[] = [];
       try { hot = (await api.rank("hot"))?.items?.map(rankToCard) || []; } catch { hot = []; }
       let orig: VideoCard[] = [];
